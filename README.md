@@ -54,32 +54,21 @@ The API will be available at `http://127.0.0.1:8000`.
 
 ---
 
-## Quick cURL Examples
+## Design Decisions
 
-```bash
-# Add nodes
-curl -X POST http://127.0.0.1:8000/nodes -H "Content-Type: application/json" -d '{"name": "ServerA"}'
-curl -X POST http://127.0.0.1:8000/nodes -H "Content-Type: application/json" -d '{"name": "ServerB"}'
-curl -X POST http://127.0.0.1:8000/nodes -H "Content-Type: application/json" -d '{"name": "ServerD"}'
+- **One-way edges:** An edge goes from `source` to `destination` only. A link from A to B does not mean B can reach A; add a second edge for the return trip. Network delay can differ in each direction.
+- **Latency must be greater than 0:** The shortest-route algorithm needs positive values to work correctly.
+- **Same start and end:** Asking for a route from a node to itself returns `total_latency: 0.0` and `path: [node]`.
+- **No self-loops:** An edge from a node to itself is rejected, because it can never be part of a shortest route.
+- **History keeps node names:** History stores the names as text, so deleting a node later does not delete its past route queries.
+- **History order:** Newest queries come first, so `limit=10` returns the 10 most recent.
 
-# Add edges
-curl -X POST http://127.0.0.1:8000/edges -H "Content-Type: application/json" -d '{"source": "ServerA", "destination": "ServerB", "latency": 10.0}'
-curl -X POST http://127.0.0.1:8000/edges -H "Content-Type: application/json" -d '{"source": "ServerB", "destination": "ServerD", "latency": 13.4}'
-curl -X POST http://127.0.0.1:8000/edges -H "Content-Type: application/json" -d '{"source": "ServerA", "destination": "ServerD", "latency": 50.0}'
+## How the Shortest Route Works
 
-# Find shortest route (returns 23.4 via ServerA -> ServerB -> ServerD)
-curl -X POST http://127.0.0.1:8000/routes/shortest -H "Content-Type: application/json" -d '{"source": "ServerA", "destination": "ServerD"}'
+The API uses **Dijkstra's algorithm**:
 
-# Query history
-curl "http://127.0.0.1:8000/routes/history?source=ServerA&limit=10"
-```
-
----
-
-## Design Assumptions & Complexity
-- **Directed Graph:** Edges are treated as directed (`source -> destination`), matching real network routing where forward and reverse latencies can differ.
-- **Same-Node Query:** Querying `source == destination` for an existing node returns `total_latency: 0.0` and `path: [source]`.
-- **History Order:** `/routes/history` returns the newest queries first, so `limit` gives the most recent N records.
-- **Audit Preservation:** `RouteHistory` stores `source` and `destination` as string snapshots rather than cascading foreign keys, so deleting a node does not erase historical query records.
-- **Algorithm:** Dijkstra's algorithm with a min-heap (`heapq`): always expand the cheapest route found so far, mark nodes visited so each is processed once, and stop as soon as the destination is reached. Latency must be positive, which Dijkstra requires.
-- **Complexity:** $O(E \log E)$ time, where $E$ is the number of edges ($V$ = number of nodes). Each heap entry carries its path for readability; for very large graphs, storing a `previous` pointer per node instead would use less memory.
+1. Start at the source node with a total latency of 0.
+2. Always continue from the route with the **lowest total latency so far** (a min-heap gives this quickly).
+3. Skip any node that has already been visited, because it was already reached by a cheaper route.
+4. Stop as soon as the destination is reached; that route is the shortest.
+5. If every reachable node is visited and the destination was never reached, there is no path (`404`).
